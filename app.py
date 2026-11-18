@@ -791,7 +791,83 @@ def delete_incidencia(row_id):
     wb.close()
 
 
+INCIDENCIAS_SEVERIDADES = ["Baja", "Media", "Alta"]
+CSV_EJEMPLO_PREFIJO = "[EJEMPLO]"
+
+
+def _parse_fecha_csv(key, value):
+    """Fechas del CSV: acepta AAAA-MM-DD y también DD-MM-AAAA, DD/MM/AAAA o
+    DD.MM.AAAA, que es como Excel (configurado en Chile) las guarda al
+    editar el archivo. Si viene con hora (ej. "05-11-2026 0:00"), se ignora."""
+    s = str(value).strip().split(" ")[0]
+    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%d.%m.%Y", "%Y/%m/%d"):
+        try:
+            return datetime.strptime(s, fmt)
+        except ValueError:
+            pass
+    raise ValueError(f'"{key}" no es una fecha válida: "{value}". Usa el formato DD-MM-AAAA (ej. 05-11-2026).')
+
+
+def _parse_entero_csv(key, value, minimo=None, maximo=None):
+    try:
+        n = int(float(str(value).strip().replace(",", ".")))
+    except ValueError:
+        raise ValueError(f'"{key}" debe ser un número entero. Se recibió: "{value}".')
+    if (minimo is not None and n < minimo) or (maximo is not None and n > maximo):
+        raise ValueError(f'"{key}" debe estar entre {minimo} y {maximo}. Se recibió: {n}.')
+    return n
+
+
+def _valor_de_lista(key, value, permitidos):
+    """Acepta el valor sin distinguir mayúsculas/tildes y lo devuelve escrito
+    exactamente como en la lista oficial."""
+    buscado = _normalizar_nombre(value)
+    for p in permitidos:
+        if _normalizar_nombre(p) == buscado:
+            return p
+    raise ValueError(f'"{key}" no acepta "{value}". Valores válidos: {", ".join(permitidos)}.')
+
+
+def _incidencia_csv_a_fila(row, listas):
+    """Valida una fila completa del CSV y devuelve los valores listos para el
+    Excel, sin escribir nada todavía. Lanza ValueError con todos los
+    problemas de la fila juntos."""
+    problemas, valores = [], {}
+    for key in INCIDENCIAS_COLUMNS:
+        value = row.get(key)
+        value = value.strip() if isinstance(value, str) else value
+        if value in (None, ""):
+            valores[key] = None
+            continue
+        try:
+            if key in INCIDENCIAS_DATE_FIELDS:
+                value = _parse_fecha_csv(key, value)
+            elif key == "Cantidad":
+                value = _parse_entero_csv(key, value, minimo=1)
+            elif key == "Prioridad":
+                value = _parse_entero_csv(key, value, minimo=1, maximo=10)
+            elif key == "Severidad":
+                value = _valor_de_lista(key, value, INCIDENCIAS_SEVERIDADES)
+            elif key == "Estado":
+                value = _valor_de_lista(key, value, INCIDENCIA_ESTADOS)
+            elif key in INCIDENCIAS_STRICT_LIST_FIELDS:
+                lista_col = INCIDENCIAS_STRICT_LIST_FIELDS[key]
+                if value not in listas.get(lista_col, []):
+                    raise ValueError(f'"{value}" no está en la lista de {lista_col}. Agrégalo primero en Equipo y Proyectos.')
+        except ValueError as e:
+            problemas.append(str(e))
+        valores[key] = value
+    if not valores.get("Título"):
+        problemas.append('Falta el "Título".')
+    if problemas:
+        raise ValueError(" | ".join(problemas))
+    return [valores[k] for k in INCIDENCIAS_COLUMNS]
+
+
 def import_incidencias_from_csv(file_bytes):
+    """Importa incidencias desde un CSV. Es "todo o nada": si alguna fila tiene
+    errores no se importa ninguna, para que al corregir el archivo y volver a
+    cargarlo no queden incidencias duplicadas."""
     try:
         raw = file_bytes.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -808,36 +884,91 @@ def import_incidencias_from_csv(file_bytes):
     if not reader.fieldnames:
         raise ValueError("El archivo CSV está vacío o no tiene encabezados")
 
-    fieldnames = [f.strip() for f in reader.fieldnames]
-    missing = [c for c in INCIDENCIAS_COLUMNS if c not in fieldnames]
+    # Encabezados sin distinguir mayúsculas, tildes ni espacios extra.
+    canonicos = {_normalizar_nombre(c): c for c in INCIDENCIAS_COLUMNS}
+    mapa = {f: canonicos.get(_normalizar_nombre(f)) for f in reader.fieldnames if f}
+    presentes = {c for c in mapa.values() if c}
+    missing = [c for c in INCIDENCIAS_COLUMNS if c not in presentes]
+    if "Título" in missing:
+        raise ValueError(
+            'El CSV no tiene la columna "Título". Descarga la plantilla para ver los encabezados correctos.'
+        )
+
+    listas = read_listas()
+    filas, errors, ejemplos = [], [], 0
+    for i, raw_row in enumerate(reader, start=2):
+        row = {mapa[k]: v for k, v in raw_row.items() if k in mapa and mapa[k]}
+        if all(not (v or "").strip() for v in row.values() if isinstance(v, str) or v is None):
+            continue  # fila vacía (Excel suele dejar ";;;;;" al final)
+        if str(row.get("Título") or "").strip().upper().startswith(CSV_EJEMPLO_PREFIJO):
+            ejemplos += 1
+            continue
+        try:
+            filas.append(_incidencia_csv_a_fila(row, listas))
+        except ValueError as e:
+            errors.append(f"Fila {i}: {e}")
+
+    if errors or not filas:
+        return {"imported": 0, "errors": errors, "missing_columns": missing, "ejemplos_omitidos": ejemplos}
 
     backup_file()
     wb = load_workbook(EXCEL_PATH)
     ws = wb[INCIDENCIAS_SHEET]
-
-    imported = 0
-    errors = []
-    listas_cache = read_listas()
-    for i, raw_row in enumerate(reader, start=2):
-        row = {(k.strip() if k else k): v for k, v in raw_row.items()}
-        try:
-            for field, lista_col in INCIDENCIAS_STRICT_LIST_FIELDS.items():
-                val = (row.get(field) or "").strip() if isinstance(row.get(field), str) else row.get(field)
-                if val and val not in listas_cache.get(lista_col, []):
-                    raise ValueError(f'"{val}" no está en la lista de {lista_col}. Agrégalo primero en Equipo y Proyectos.')
-            row_idx = next_row_index(ws)
-            for col_idx, key in enumerate(INCIDENCIAS_COLUMNS, start=1):
-                value = row.get(key)
-                value = value.strip() if isinstance(value, str) else value
-                ws.cell(row=row_idx, column=col_idx).value = _incidencia_from_json(key, value)
-            _apply_incidencia_estado_fill(ws, row_idx, row.get("Estado"))
-            imported += 1
-        except Exception as e:
-            errors.append(f"Fila {i} del CSV: {e}")
-
+    estado_idx = INCIDENCIAS_COLUMNS.index("Estado")
+    row_idx = next_row_index(ws)
+    for fila in filas:
+        for col_idx, value in enumerate(fila, start=1):
+            ws.cell(row=row_idx, column=col_idx).value = value
+        _apply_incidencia_estado_fill(ws, row_idx, fila[estado_idx])
+        row_idx += 1
     wb.save(EXCEL_PATH)
     wb.close()
-    return {"imported": imported, "errors": errors, "missing_columns": missing}
+    return {"imported": len(filas), "errors": [], "missing_columns": missing, "ejemplos_omitidos": ejemplos}
+
+
+def plantilla_incidencias_csv():
+    """CSV de ejemplo con los encabezados exactos y dos filas que usan valores
+    reales de tus listas, para que la importación no falle por validaciones."""
+    try:
+        listas = read_listas()
+    except Exception:
+        listas = {}
+    responsables = listas.get("Responsable") or []
+    productos = listas.get("Producto") or ["Back"]
+    tipos = listas.get("Tipo de incidencia") or ["Precio"]
+    resp1 = responsables[0] if responsables else ""
+    resp2 = responsables[1] if len(responsables) > 1 else resp1
+    hoy = date.today().strftime("%d-%m-%Y")
+    ejemplos = [
+        {
+            "Fecha de reporte": hoy, "Cantidad": 3, "Producto": productos[0],
+            "Título": f"{CSV_EJEMPLO_PREFIJO} Precio incorrecto en góndola",
+            "Tipo de incidencia": tipos[0],
+            "Descripción": "Describe aquí la incidencia. Puede llevar comas; y punto y coma sin problema.",
+            "Severidad": "Alta", "Prioridad": 2, "Estado": INCIDENCIA_ESTADOS[0],
+            "Responsable (seguimiento)": resp1, "Responsable (desarrollo)": resp2,
+            "Ticket Jira": "https://tu-sitio.atlassian.net/browse/FF-1234",
+            "Fecha de resolución": "", "Solución aplicada": "", "Log": "",
+        },
+        {
+            "Fecha de reporte": hoy, "Cantidad": 1, "Producto": productos[-1],
+            "Título": f"{CSV_EJEMPLO_PREFIJO} Incidencia ya resuelta",
+            "Tipo de incidencia": tipos[-1],
+            "Descripción": "Ejemplo de una incidencia cerrada, con fecha y solución.",
+            "Severidad": "Media", "Prioridad": 5,
+            "Estado": "Resuelto" if "Resuelto" in INCIDENCIA_ESTADOS else INCIDENCIA_ESTADOS[-1],
+            "Responsable (seguimiento)": resp1, "Responsable (desarrollo)": "",
+            "Ticket Jira": "", "Fecha de resolución": hoy,
+            "Solución aplicada": "Se corrigió el dato en el sistema de origen.", "Log": "",
+        },
+    ]
+    out = io.StringIO()
+    writer = csv.DictWriter(out, fieldnames=INCIDENCIAS_COLUMNS, delimiter=";", lineterminator="\r\n")
+    writer.writeheader()
+    for e in ejemplos:
+        writer.writerow(e)
+    # BOM para que Excel muestre bien las tildes al abrirlo con doble clic.
+    return ("\ufeff" + out.getvalue()).encode("utf-8")
 
 
 # ---------------------------------------------------------------------------
@@ -1724,6 +1855,16 @@ def delete_incidencia_route(row_id):
         return jsonify({"ok": False, "error": str(e)}), 400
     except PermissionError:
         return jsonify({"ok": False, "error": "El archivo Excel está abierto en otro programa. Ciérralo e intenta de nuevo."}), 423
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.route("/api/incidencias/plantilla-csv", methods=["GET"])
+def plantilla_incidencias_csv_route():
+    try:
+        data = plantilla_incidencias_csv()
+        return send_file(io.BytesIO(data), mimetype="text/csv", as_attachment=True,
+                         download_name="plantilla_incidencias.csv")
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500
 

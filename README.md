@@ -257,6 +257,47 @@ correrlo (sí lo necesitas para compilarlo).
 - El `.exe` no se sube a GitHub (`dist/`, `build/` y `*.spec` están en `.gitignore`) — cada
   quien lo compila localmente con `build_exe.bat`.
 
+## 9. Conectar con Claude Desktop (MCP, solo lectura)
+
+`mcp_server.py` permite que **Claude Desktop** consulte tus datos: tareas, proyectos,
+incidencias, pasos a producción y documentación. Puedes preguntarle cosas como
+*"¿qué tareas tengo vencidas?"* o *"¿ya registré algo sobre Hermus?"*.
+Esta versión es de **solo lectura**: no tiene ninguna herramienta que cree o modifique datos.
+
+Claude Desktop arranca el servidor solo, cada vez que se abre. No necesitas tener la app abierta.
+
+**Instalación (una sola vez):**
+
+1. En una terminal, dentro de la carpeta del proyecto:
+   ```
+   venv\Scripts\python.exe -m pip install -r requirements-mcp.txt
+   ```
+2. En Claude Desktop, ve a *Configuración → Desarrollador → Editar configuración*. Se abre
+   el archivo `claude_desktop_config.json`. Agrega esto, cambiando las rutas por las tuyas
+   (en este archivo, cada `\` se escribe doble: `\\`):
+   ```json
+   {
+     "mcpServers": {
+       "seguimiento": {
+         "command": "C:\\RUTA\\DEL\\PROYECTO\\venv\\Scripts\\python.exe",
+         "args": ["C:\\RUTA\\DEL\\PROYECTO\\mcp_server.py"],
+         "env": {
+           "SEGUIMIENTO_DATA_DIR": "C:\\RUTA\\DE\\TU\\CARPETA\\data"
+         }
+       }
+     }
+   }
+   ```
+   Si el archivo ya tenía contenido, agrega solo el bloque `"seguimiento"` dentro de `"mcpServers"`.
+3. Cierra Claude Desktop por completo (también desde el ícono junto al reloj) y vuelve a abrirlo.
+
+`SEGUIMIENTO_DATA_DIR` indica qué carpeta `data` leer. Apúntala a la que usas a diario:
+la de la raíz del proyecto, o `dist\SeguimientoPlanificacion\data` si usas el `.exe`.
+Si la omites, se usa la `data` de la raíz del proyecto.
+
+**Si no conecta:** revisa los logs en `%APPDATA%\Claude\logs`, en el archivo
+`mcp-server-seguimiento.log`.
+
 ## Estructura del proyecto
 
 ```
@@ -265,6 +306,8 @@ seguimiento-app/
 ├── desktop_app.py         # Punto de entrada para la version de escritorio (.exe)
 ├── build_exe.bat          # Compila desktop_app.py a un .exe con PyInstaller
 ├── requirements.txt
+├── mcp_server.py          # Conexión de solo lectura con Claude Desktop (MCP)
+├── requirements-mcp.txt   # Dependencia del servidor MCP
 ├── .env                  # Credenciales de Supabase y Jira (no se versiona)
 ├── .gitignore
 ├── data/

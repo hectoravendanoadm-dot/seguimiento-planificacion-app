@@ -71,6 +71,10 @@ def main():
         height=900,
         min_size=(1000, 650),
     )
+    # pywebview bloquea las descargas por defecto: sin esto, botones como
+    # "Descargar Excel" o "Plantilla CSV" no harían nada en la versión .exe.
+    if hasattr(webview, "settings"):
+        webview.settings["ALLOW_DOWNLOADS"] = True
     webview.start()
 
 

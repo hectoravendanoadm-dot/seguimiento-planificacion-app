@@ -1888,11 +1888,41 @@ async function importIncidenciasCsv(file) {
     const data = await res.json();
     if (!res.ok || data.ok === false) throw new Error(data.error || "Error al importar el CSV");
 
+    const notas = [];
+    if (data.ejemplos_omitidos) {
+      notas.push(`Se omitieron ${data.ejemplos_omitidos} fila(s) de ejemplo (Título que empieza con [EJEMPLO]).`);
+    }
     if (data.missing_columns && data.missing_columns.length) {
-      showToast(`Importado, pero faltan columnas: ${data.missing_columns.join(", ")}`, true);
-    } else if (data.errors && data.errors.length) {
-      showToast(`Se importaron ${data.imported} filas, con ${data.errors.length} error(es). Revisa la consola.`, true);
-      console.warn("Errores al importar CSV de incidencias:", data.errors);
+      notas.push(`Columnas que no venían en el archivo (quedaron vacías): ${data.missing_columns.join(", ")}.`);
+    }
+
+    if (data.errors && data.errors.length) {
+      openTextViewerModal(
+        "No se importó el CSV",
+        [
+          `Se encontraron ${data.errors.length} fila(s) con problemas, así que no se importó ninguna`,
+          "(así evitas duplicados al corregir y volver a cargar el archivo).",
+          "",
+          "Corrige estas filas en el CSV y vuelve a importarlo:",
+          "",
+          ...data.errors.map((e) => "• " + e),
+          ...(notas.length ? ["", ...notas] : []),
+        ].join("\n")
+      );
+      return;
+    }
+    if (!data.imported) {
+      openTextViewerModal(
+        "No se importó el CSV",
+        ["El archivo no tenía incidencias para importar.", ...(notas.length ? ["", ...notas] : [])].join("\n")
+      );
+      return;
+    }
+    if (notas.length) {
+      openTextViewerModal(
+        "CSV importado",
+        [`Se importaron ${data.imported} incidencia${data.imported === 1 ? "" : "s"}.`, "", ...notas].join("\n")
+      );
     } else {
       showToast(`Se importaron ${data.imported} incidencia${data.imported === 1 ? "" : "s"} desde el CSV`);
     }
@@ -2326,6 +2356,7 @@ function wireEvents() {
     renderJiraSyncList();
   });
   el("btn-incidencias-new").addEventListener("click", addIncidencia);
+  el("btn-incidencias-plantilla").addEventListener("click", () => (window.location.href = "/api/incidencias/plantilla-csv"));
   el("btn-incidencias-import").addEventListener("click", () => el("incidencias-csv-input").click());
   el("incidencias-csv-input").addEventListener("change", (e) => {
     const file = e.target.files[0];

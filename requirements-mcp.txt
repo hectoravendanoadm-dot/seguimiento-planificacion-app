@@ -1,0 +1,3 @@
+# Solo para conectar la app con Claude Desktop (mcp_server.py).
+# La app y el .exe no lo necesitan.
+mcp==1.30.0
