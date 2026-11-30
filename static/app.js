@@ -17,7 +17,7 @@ const state = {
   incidenciaSort: { column: "Prioridad", dir: "asc" },
   planCollapsed: new Set(),
   roadmapCollapseInitialized: false,
-  filters: { proyecto: "", estado: "", prioridad: "", responsable: "", search: "" },
+  filters: { proyecto: "", estado: "", prioridad: "", responsable: "", search: "", orden: "recientes" },
   view: "tabla",
   editingRowId: null,
 };
@@ -390,7 +390,11 @@ function getFiltered() {
       if (!hay.includes(f.search.toLowerCase())) return false;
     }
     return true;
-  });
+  }).sort((a, b) =>
+    // Las tareas nuevas se agregan al final del Excel, así que el número de
+    // fila indica el orden en que se crearon.
+    f.orden === "antiguas" ? a.row_id - b.row_id : b.row_id - a.row_id
+  );
 }
 
 function render() {
@@ -2411,7 +2415,7 @@ function wireEvents() {
     });
   });
 
-  ["f-proyecto", "f-estado", "f-prioridad", "f-responsable"].forEach((id) => {
+  ["f-proyecto", "f-estado", "f-prioridad", "f-responsable", "f-orden"].forEach((id) => {
     el(id).addEventListener("change", (e) => {
       const key = id.replace("f-", "");
       state.filters[key] = e.target.value;
