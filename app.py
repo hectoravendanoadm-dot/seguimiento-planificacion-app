@@ -109,6 +109,19 @@ DOCUMENTOS_COLUMNS = [
 DIAGRAMAS_SHEET = "Diagramas"
 DIAGRAMAS_COLUMNS = ["Fecha", "Nombre", "Comentario", "Autor", "Tamaño", "Archivo"]
 
+# Módulo Devs: qué está viendo cada desarrollador. "ID Tarea" apunta a la
+# columna ID de Tareas (un número fijo), no a la fila, porque al borrar una
+# tarea las filas de abajo se corren.
+DEVS_SHEET = "Seguimiento Devs"
+DEVS_COLUMNS = ["ID", "Desde", "Dev", "Qué está viendo", "ID Tarea", "Ticket Jira", "Estado", "Fecha término"]
+DEVS_ESTADOS = ["En curso", "Terminado"]
+
+# Roles estándar del equipo. Los responsables se guardan como "Nombre (Rol)",
+# igual que siempre, para no tocar los nombres ya usados en tareas e
+# incidencias; lo nuevo es que el rol debe ser uno de esta lista.
+ROLES_EQUIPO = ["Back", "Front", "TL", "PO", "BA", "UX"]
+RESPONSABLE_RE = re.compile(r"^\s*([^()]+?)\s*\(\s*([^()]+?)\s*\)\s*$")
+
 # ---------------------------------------------------------------------------
 # Auto-migración de esquema
 #
@@ -140,6 +153,7 @@ SCHEMA_BY_SHEET = [
     (LINKS_SHEET, LINKS_COLUMNS),
     (DOCUMENTOS_SHEET, DOCUMENTOS_COLUMNS),
     (DIAGRAMAS_SHEET, DIAGRAMAS_COLUMNS),
+    (DEVS_SHEET, DEVS_COLUMNS),
 ]
 
 
@@ -179,6 +193,37 @@ def _ensure_sheet_columns(wb, sheet_name, expected_columns):
     return added
 
 
+def _a_entero(value):
+    try:
+        return int(float(str(value).strip()))
+    except (TypeError, ValueError):
+        return None
+
+
+def _siguiente_id(ws, col_idx=1):
+    ids = [_a_entero(ws.cell(row=r, column=col_idx).value) for r in range(2, ws.max_row + 1)]
+    return max([i for i in ids if i is not None], default=0) + 1
+
+
+def _ensure_tarea_ids(wb):
+    """Le da un número fijo (columna ID) a cada tarea que no lo tenga, en el
+    orden en que están en la hoja. Devuelve cuántas tareas numeró."""
+    if TAREAS_SHEET not in wb.sheetnames:
+        return 0
+    ws = wb[TAREAS_SHEET]
+    id_col = COLUMNS.index("ID") + 1
+    siguiente = _siguiente_id(ws, id_col)
+    asignados = 0
+    for r in range(2, ws.max_row + 1):
+        valores = [ws.cell(row=r, column=c + 1).value for c in range(len(COLUMNS))]
+        if all(v is None for v in valores) or _a_entero(valores[id_col - 1]) is not None:
+            continue
+        ws.cell(row=r, column=id_col).value = siguiente
+        siguiente += 1
+        asignados += 1
+    return asignados
+
+
 def ensure_schema():
     """Se llama una vez al arrancar la app. Si el Excel de trabajo está en
     un esquema más viejo que el código, lo actualiza en el momento."""
@@ -195,6 +240,10 @@ def ensure_schema():
         added = _ensure_sheet_columns(wb, sheet_name, expected_columns)
         if added:
             resumen[sheet_name] = added
+
+    numeradas = _ensure_tarea_ids(wb)
+    if numeradas:
+        resumen["Tareas"] = resumen.get("Tareas", []) + [f"ID asignado a {numeradas} tareas"]
 
     if resumen:
         try:
@@ -447,6 +496,7 @@ LISTAS_EDITABLE_COLUMNS = {
         (TAREAS_SHEET, COLUMNS, "Responsable"),
         (INCIDENCIAS_SHEET, INCIDENCIAS_COLUMNS, "Responsable (seguimiento)"),
         (INCIDENCIAS_SHEET, INCIDENCIAS_COLUMNS, "Responsable (desarrollo)"),
+        (DEVS_SHEET, DEVS_COLUMNS, "Dev"),
     ],
     "Producto": [(INCIDENCIAS_SHEET, INCIDENCIAS_COLUMNS, "Producto")],
     "Tipo de incidencia": [(INCIDENCIAS_SHEET, INCIDENCIAS_COLUMNS, "Tipo de incidencia")],
@@ -461,9 +511,25 @@ def _listas_column_index(ws, column_name):
     return headers.index(column_name) + 1
 
 
+def normalizar_responsable(value):
+    """Valida que un responsable venga como "Nombre (Rol)" con un rol de
+    ROLES_EQUIPO, y lo devuelve bien escrito (ej. "fabi (front)" -> "fabi (Front)")."""
+    m = RESPONSABLE_RE.match(str(value or ""))
+    roles = ", ".join(ROLES_EQUIPO)
+    if not m:
+        raise ValueError(f'El responsable debe tener nombre y rol, por ejemplo "Fabi (Front)". Roles válidos: {roles}.')
+    nombre = " ".join(m.group(1).split())
+    rol = next((r for r in ROLES_EQUIPO if r.lower() == m.group(2).strip().lower()), None)
+    if not rol:
+        raise ValueError(f'"{m.group(2).strip()}" no es un rol válido. Roles válidos: {roles}.')
+    return f"{nombre} ({rol})"
+
+
 def add_lista_item(column_name, value):
     if column_name not in LISTAS_EDITABLE_COLUMNS:
         raise ValueError("Esa lista no es editable desde aquí")
+    if column_name == "Responsable":
+        value = normalizar_responsable(value)
     backup_file()
     wb = load_workbook(EXCEL_PATH)
     ws = wb[LISTAS_SHEET]
@@ -487,6 +553,8 @@ def add_lista_item(column_name, value):
 def rename_lista_item(column_name, old_value, new_value, cascade=True):
     if column_name not in LISTAS_EDITABLE_COLUMNS:
         raise ValueError("Esa lista no es editable desde aquí")
+    if column_name == "Responsable":
+        new_value = normalizar_responsable(new_value)
     backup_file()
     wb = load_workbook(EXCEL_PATH)
     ws = wb[LISTAS_SHEET]
@@ -505,6 +573,8 @@ def rename_lista_item(column_name, old_value, new_value, cascade=True):
     counts_by_sheet = {}
     if cascade:
         for sheet_name, columns_list, field in LISTAS_EDITABLE_COLUMNS[column_name]:
+            if sheet_name not in wb.sheetnames:
+                continue
             target_ws = wb[sheet_name]
             field_col = columns_list.index(field) + 1
             for r in range(2, target_ws.max_row + 1):
@@ -518,6 +588,7 @@ def rename_lista_item(column_name, old_value, new_value, cascade=True):
         "updated_tasks": counts_by_sheet.get(TAREAS_SHEET, 0),
         "updated_incidencias": counts_by_sheet.get(INCIDENCIAS_SHEET, 0),
         "updated_documentos": counts_by_sheet.get(DOCUMENTOS_SHEET, 0),
+        "updated_devs": counts_by_sheet.get(DEVS_SHEET, 0),
     }
 
 
@@ -1590,6 +1661,8 @@ def create_tarea():
         row_idx = next_row_index(ws)
         for col_idx, key in enumerate(COLUMNS, start=1):
             ws.cell(row=row_idx, column=col_idx).value = _from_json_value(key, payload.get(key))
+        # Número fijo de la tarea (lo usa el módulo Devs para enlazarla).
+        ws.cell(row=row_idx, column=COLUMNS.index("ID") + 1).value = _siguiente_id(ws, COLUMNS.index("ID") + 1)
 
         new_clave = payload.get("Clave") == "Sí"
         new_proyecto = (payload.get("Proyecto") or "").strip()
@@ -2133,7 +2206,7 @@ def move_roadmap_task_route(row_id):
 @app.route("/api/listas", methods=["GET"])
 def get_listas():
     try:
-        return jsonify({"ok": True, "data": read_listas()})
+        return jsonify({"ok": True, "data": read_listas(), "roles": ROLES_EQUIPO})
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500
 
@@ -2789,6 +2862,179 @@ def create_pasos_prod_lote_route():
         return jsonify({"ok": False, "error": str(e)}), 500
 
 
+# ---------------------------------------------------------------------------
+# Módulo Devs: qué está viendo cada desarrollador
+# ---------------------------------------------------------------------------
+
+def read_devs():
+    wb = load_workbook(EXCEL_PATH)
+    if DEVS_SHEET not in wb.sheetnames:
+        wb.close()
+        return []
+    ws = wb[DEVS_SHEET]
+    rows = []
+    for row_idx in range(2, ws.max_row + 1):
+        values = [ws.cell(row=row_idx, column=c + 1).value for c in range(len(DEVS_COLUMNS))]
+        if all(v is None for v in values):
+            continue
+        row = {"row_id": row_idx}
+        for key, val in zip(DEVS_COLUMNS, values):
+            row[key] = _to_json_value(val)
+        row["ID Tarea"] = _a_entero(row["ID Tarea"])
+        rows.append(row)
+    wb.close()
+    return rows
+
+
+def _devs_validar(wb, data, id_tarea_actual=None):
+    """Revisa un registro completo y lo devuelve listo para el Excel.
+    id_tarea_actual: la tarea que el registro ya tenía; si no cambia, no se
+    exige que siga existiendo (así se puede terminar un registro cuya tarea
+    se borró)."""
+    dev = (data.get("Dev") or "").strip()
+    if not dev:
+        raise ValueError("Indica qué dev es.")
+    ws_l = wb[LISTAS_SHEET]
+    resp_col = _listas_column_index(ws_l, "Responsable")
+    responsables = {ws_l.cell(row=i, column=resp_col).value for i in range(2, ws_l.max_row + 1)}
+    if dev not in responsables:
+        raise ValueError(f'"{dev}" no está en tu lista de Responsables. Agrégalo primero en Equipo y Proyectos.')
+    que = (data.get("Qué está viendo") or "").strip()
+    if not que:
+        raise ValueError('Escribe qué está viendo.')
+
+    id_tarea = data.get("ID Tarea")
+    if id_tarea in (None, ""):
+        id_tarea = None
+    else:
+        id_tarea = _a_entero(id_tarea)
+        ws_t = wb[TAREAS_SHEET]
+        id_col = COLUMNS.index("ID") + 1
+        existentes = {_a_entero(ws_t.cell(row=r, column=id_col).value) for r in range(2, ws_t.max_row + 1)}
+        if id_tarea is None or (id_tarea not in existentes and id_tarea != _a_entero(id_tarea_actual)):
+            raise ValueError("La tarea asociada ya no existe. Elige otra o deja el registro sin tarea.")
+
+    estado = (data.get("Estado") or "En curso").strip()
+    if estado not in DEVS_ESTADOS:
+        raise ValueError(f'Estado inválido: "{estado}". Usa {" o ".join(DEVS_ESTADOS)}.')
+    if estado == "Terminado":
+        fecha_termino = _parse_strict_date("Fecha término", data.get("Fecha término")) or datetime.combine(date.today(), datetime.min.time())
+    else:
+        fecha_termino = None
+
+    return {
+        "Desde": _parse_strict_date("Desde", data.get("Desde")) or datetime.combine(date.today(), datetime.min.time()),
+        "Dev": dev,
+        "Qué está viendo": que,
+        "ID Tarea": id_tarea,
+        "Ticket Jira": (data.get("Ticket Jira") or "").strip() or None,
+        "Estado": estado,
+        "Fecha término": fecha_termino,
+    }
+
+
+def _devs_escribir(ws, row_idx, registro):
+    for col_idx, key in enumerate(DEVS_COLUMNS, start=1):
+        if key in registro:
+            ws.cell(row=row_idx, column=col_idx).value = registro[key]
+
+
+def create_dev(data):
+    backup_file()
+    wb = load_workbook(EXCEL_PATH)
+    try:
+        registro = _devs_validar(wb, data)
+        ws = wb[DEVS_SHEET]
+        row_idx = next_row_index(ws)
+        registro["ID"] = _siguiente_id(ws)
+        _devs_escribir(ws, row_idx, registro)
+        wb.save(EXCEL_PATH)
+        return row_idx
+    finally:
+        wb.close()
+
+
+def update_dev(row_id, data):
+    """Actualiza solo los campos recibidos (así "Terminar" puede mandar solo
+    el Estado) y vuelve a validar el registro completo."""
+    backup_file()
+    wb = load_workbook(EXCEL_PATH)
+    try:
+        ws = wb[DEVS_SHEET]
+        if row_id < 2 or row_id > ws.max_row:
+            raise ValueError("Registro inválido")
+        actual = {}
+        for idx, key in enumerate(DEVS_COLUMNS, start=1):
+            v = ws.cell(row=row_id, column=idx).value
+            actual[key] = _to_json_value(v)
+        if all(v is None for v in actual.values()):
+            raise ValueError("Ese registro ya no existe")
+        merged = {**actual, **{k: v for k, v in data.items() if k in DEVS_COLUMNS and k != "ID"}}
+        if data.get("Estado") == "En curso":
+            merged["Fecha término"] = None
+        _devs_escribir(ws, row_id, _devs_validar(wb, merged, id_tarea_actual=actual.get("ID Tarea")))
+        wb.save(EXCEL_PATH)
+    finally:
+        wb.close()
+
+
+def delete_dev(row_id):
+    backup_file()
+    wb = load_workbook(EXCEL_PATH)
+    try:
+        ws = wb[DEVS_SHEET]
+        if row_id < 2 or row_id > ws.max_row:
+            raise ValueError("Registro inválido")
+        ws.delete_rows(row_id, 1)
+        wb.save(EXCEL_PATH)
+    finally:
+        wb.close()
+
+
+def _respuesta_error(e):
+    if isinstance(e, FileNotFoundError):
+        return jsonify({"ok": False, "error": "No se encontró el archivo Excel en data/"}), 404
+    if isinstance(e, PermissionError):
+        return jsonify({"ok": False, "error": "El archivo Excel está abierto en otro programa. Ciérralo e intenta de nuevo."}), 423
+    if isinstance(e, ValueError):
+        return jsonify({"ok": False, "error": str(e)}), 400
+    return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.route("/api/devs", methods=["GET"])
+def get_devs():
+    try:
+        return jsonify({"ok": True, "data": read_devs(), "estados": DEVS_ESTADOS})
+    except Exception as e:
+        return _respuesta_error(e)
+
+
+@app.route("/api/devs", methods=["POST"])
+def create_dev_route():
+    try:
+        return jsonify({"ok": True, "row_id": create_dev(request.get_json(force=True) or {})})
+    except Exception as e:
+        return _respuesta_error(e)
+
+
+@app.route("/api/devs/<int:row_id>", methods=["PUT"])
+def update_dev_route(row_id):
+    try:
+        update_dev(row_id, request.get_json(force=True) or {})
+        return jsonify({"ok": True})
+    except Exception as e:
+        return _respuesta_error(e)
+
+
+@app.route("/api/devs/<int:row_id>", methods=["DELETE"])
+def delete_dev_route(row_id):
+    try:
+        delete_dev(row_id)
+        return jsonify({"ok": True})
+    except Exception as e:
+        return _respuesta_error(e)
+
+
 @app.route("/api/export", methods=["GET"])
 def export_excel():
     return send_file(EXCEL_PATH, as_attachment=True,
@@ -2803,7 +3049,10 @@ def index():
 # Corre siempre al importar el módulo (no solo cuando se ejecuta directo),
 # para que la auto-migración de esquema funcione sin importar cómo se
 # levante la app (python app.py, gunicorn, etc.)
-ensure_schema()
+# El servidor MCP (solo lectura) define SEGUIMIENTO_SOLO_LECTURA para que
+# importar este archivo no modifique el Excel.
+if os.environ.get("SEGUIMIENTO_SOLO_LECTURA") != "1":
+    ensure_schema()
 
 if __name__ == "__main__":
     if not os.path.exists(EXCEL_PATH):

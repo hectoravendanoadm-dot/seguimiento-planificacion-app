@@ -26,6 +26,9 @@ from mcp.types import ToolAnnotations
 # corrompería. Por eso, al importar la app, sus mensajes se desvían a stderr
 # (Claude Desktop los guarda en su log).
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# Evita que app.py corra su auto-migración al importarse: este servidor es de
+# solo lectura y nunca debe modificar el Excel.
+os.environ["SEGUIMIENTO_SOLO_LECTURA"] = "1"
 with contextlib.redirect_stdout(sys.stderr):
     import app as backend
 
@@ -52,7 +55,7 @@ mcp = FastMCP(
         "Acceso de SOLO LECTURA a la app 'Seguimiento y Planificación' de Hector "
         "(Business Analyst TI, Cencosud / Jumbo Chile). Los datos vienen de su Excel: "
         "tareas (con proyecto, responsable, estado, fechas), proyectos, incidencias, "
-        "pasos a producción y documentación. Las fechas están en formato AAAA-MM-DD. "
+        "pasos a producción, documentación y qué está viendo cada dev (módulo Devs). Las fechas están en formato AAAA-MM-DD. "
         "Para identificar un registro usa su 'fila' (fila del Excel). "
         "Antes de proponer una tarea o incidencia nueva a partir de un chat o una "
         "reunión, usa 'buscar' para revisar si ya existe, y 'listar_listas' para usar "
@@ -351,6 +354,33 @@ def buscar(texto: str, limite_por_tipo: int = 15) -> dict:
         "incidencias": _limitar(incidencias, limite_por_tipo),
         "pasos_a_prod": _limitar(pasos, limite_por_tipo),
     }
+
+
+@mcp.tool(annotations=SOLO_LECTURA)
+def listar_devs(dev: str = "", incluir_terminados: bool = False, limite: int = 100) -> dict:
+    """Qué está viendo cada desarrollador (módulo Devs), del más reciente al
+    más antiguo. Cada registro trae la tarea enlazada (si tiene) y su ticket
+    de Jira. 'dev' filtra por nombre, sin distinguir mayúsculas ni tildes."""
+    try:
+        registros = _leer(backend.read_devs)
+    except RuntimeError:
+        registros = []
+    tareas = {t.get("ID"): t for t in _leer(backend.read_tareas) if t.get("ID") is not None}
+    filas = []
+    for r in registros:
+        if not _contiene(r.get("Dev"), dev):
+            continue
+        if not incluir_terminados and r.get("Estado") == "Terminado":
+            continue
+        t = tareas.get(r.get("ID Tarea"))
+        fila = _con_fila(r, backend.DEVS_COLUMNS)
+        fila["Tarea enlazada"] = (
+            " › ".join(x for x in (t.get("Proyecto"), t.get("Tarea"), t.get("Subtarea")) if x) if t
+            else ("(tarea eliminada)" if r.get("ID Tarea") is not None else None)
+        )
+        filas.append(fila)
+    filas.sort(key=lambda f: str(f.get("Desde") or ""), reverse=True)
+    return _limitar(filas, limite)
 
 
 if __name__ == "__main__":

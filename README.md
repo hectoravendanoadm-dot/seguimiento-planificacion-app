@@ -106,6 +106,23 @@ Para detener la app, vuelve a la terminal y presiona `Ctrl + C`.
     antes de confirmar (las tareas existentes mantienen el texto, solo deja de aparecer
     como opción para tareas nuevas).
   - Cada elemento muestra cuántas tareas lo están usando actualmente.
+  - **Roles estándar:** cada responsable se registra con nombre y un rol elegido de una
+    lista (Back, Front, TL, PO, BA, UX). Se sigue guardando como `Nombre (Rol)`, igual que
+    antes, así que las tareas e incidencias existentes no cambian. Para agregar un rol nuevo,
+    edita `ROLES_EQUIPO` en `app.py`.
+- **Módulo "Devs"**: anota qué está viendo cada desarrollador, con su tarea del panel (opcional)
+  y su ticket de Jira (opcional).
+  - Vista **Por dev** (una tarjeta por persona, primero quienes tienen algo en curso) y vista
+    **Lista**. Por defecto aparecen los responsables con rol Back o Front; "Todo el equipo"
+    muestra al resto.
+  - **Terminar** oculta el registro sin borrarlo ("Mostrar terminados" lo trae de vuelta).
+  - **Enlace con Tareas en los dos sentidos:** el chip azul de la tarea abre esa tarea en la
+    Tabla, y la columna "Devs" de la Tabla muestra quién está en cada tarea (clic para volver).
+  - El enlace usa el número fijo de la tarea (columna `ID` de Tareas), no la fila del Excel,
+    porque al borrar una tarea las filas se corren. La app numera sola las tareas al arrancar
+    y cada tarea nueva recibe el siguiente número.
+  - Los datos viven en la hoja `Seguimiento Devs`, que la app crea sola. Si renombras a un
+    responsable con la cascada marcada, también se actualiza aquí.
 - **Módulo "Pasos a Prod"**: lleva el registro de cada paso a producción de los desarrollos,
   con las mismas columnas que ya tenías en el Excel (Fecha, Tema, Producto, OTC, Ticket
   Jira). Funciona igual que la vista Tabla: clic en cualquier fila para editarla, botón

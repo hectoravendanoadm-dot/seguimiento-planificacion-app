@@ -36,6 +36,7 @@
     <button class="view-btn" data-view="kanban">Kanban</button>
     <button class="view-btn" data-view="planificacion">Planificación</button>
     <button class="view-btn" data-view="equipo">Equipo y Proyectos</button>
+    <button class="view-btn" data-view="devs">Devs</button>
     <button class="view-btn" data-view="pasosprod">Pasos a Prod</button>
     <button class="view-btn" data-view="incidencias">Incidencias</button>
     <button class="view-btn" data-view="documentacion">Documentación</button>
@@ -58,7 +59,7 @@
     <table class="tareas-table">
       <thead>
         <tr>
-          <th>Proyecto</th><th>Tarea</th><th>Subtarea</th><th>Responsable</th>
+          <th>Proyecto</th><th>Tarea</th><th>Subtarea</th><th>Responsable</th><th title="Devs con un registro en curso enlazado a la tarea">Devs</th>
           <th>Estado</th><th>Prioridad</th><th>% Avance</th>
           <th>Inicio</th><th>Fin</th><th>H. Est.</th><th>H. Real</th>
           <th>Notas</th><th></th>
@@ -134,6 +135,22 @@
         <ul class="equipo-list" id="equipo-list-tipo-documento"></ul>
       </div>
     </div>
+  </div>
+
+  <div id="view-devs" class="view-panel">
+    <p class="plan-hint">Anota qué está viendo cada dev y, si corresponde, enlázalo con una tarea del panel y su ticket de Jira.</p>
+    <div class="filters devs-filters">
+      <select id="devs-f-dev" aria-label="Filtrar por dev"><option value="">Todos los devs</option></select>
+      <input id="devs-f-texto" type="text" placeholder="Buscar qué están viendo, tarea o ticket…">
+      <label class="devs-check"><input type="checkbox" id="devs-f-terminados"> Mostrar terminados</label>
+      <label class="devs-check" title="Por defecto solo aparecen los responsables con rol Back o Front"><input type="checkbox" id="devs-f-todos"> Todo el equipo</label>
+      <div class="devs-modo" id="devs-modo">
+        <button type="button" data-modo="dev" class="active">Por dev</button><button type="button" data-modo="lista">Lista</button>
+      </div>
+      <span class="devs-spacer"></span>
+      <button id="btn-devs-new" class="btn btn-primary">+ Nuevo registro</button>
+    </div>
+    <div id="devs-body"></div>
   </div>
 
   <div id="view-pasosprod" class="view-panel">
@@ -383,6 +400,43 @@
         <button id="confirm-modal-ok-btn" class="btn btn-danger-solid">Eliminar</button>
       </div>
     </div>
+  </div>
+</div>
+
+<!-- Devs modal: crear / editar qué está viendo un dev -->
+<div id="devs-modal-overlay" class="modal-overlay">
+  <div class="modal devs-modal">
+    <div class="modal-header">
+      <h2 id="devs-modal-title">Nuevo registro</h2>
+      <button class="modal-close" type="button" onclick="closeDevModal()">&times;</button>
+    </div>
+    <form id="devs-form" class="modal-body">
+      <div class="field-grid">
+        <label>Dev
+          <select id="devs-i-dev" required></select>
+        </label>
+        <label>Desde
+          <input type="date" id="devs-i-desde" required>
+        </label>
+        <label class="field-full">¿Qué está viendo?
+          <textarea id="devs-i-que" rows="3" required placeholder="ej: Ajustando la validación de MaxPrice en sustitutos"></textarea>
+        </label>
+        <label class="field-full">Tarea asociada (opcional)
+          <select id="devs-i-tarea"></select>
+          <span class="devs-hint">Muestra las tareas sin completar, agrupadas por proyecto.</span>
+        </label>
+        <label class="field-full">Ticket Jira (opcional)
+          <input type="text" id="devs-i-jira" placeholder="https://cencosud.atlassian.net/browse/PSM-1234">
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="devs-modal-delete" class="btn btn-danger" style="display:none">Eliminar</button>
+        <div class="modal-footer-right">
+          <button type="button" class="btn btn-ghost" onclick="closeDevModal()">Cancelar</button>
+          <button type="submit" class="btn btn-primary">Guardar</button>
+        </div>
+      </div>
+    </form>
   </div>
 </div>
 
