@@ -12,6 +12,9 @@ const state = {
   links: [],
   documentos: [],
   diagramas: [],
+  devs: [],
+  roles: [],
+  devsUi: { dev: "", texto: "", terminados: false, todos: false, modo: "dev" },
   docSub: "links",
   incidenciaFilters: { estado: "", responsableSeguimiento: "", responsableDesarrollo: "" },
   incidenciaSort: { column: "Prioridad", dir: "asc" },
@@ -314,7 +317,7 @@ function closeCellModal(result) {
 
 async function loadAll() {
   try {
-    const [tareasRes, listasRes, pasosRes, incidenciasRes, linksRes, documentosRes, diagramasRes, proyectosRes] = await Promise.all([
+    const [tareasRes, listasRes, pasosRes, incidenciasRes, linksRes, documentosRes, diagramasRes, proyectosRes, devsRes] = await Promise.all([
       api("/api/tareas"),
       api("/api/listas"),
       api("/api/pasos-prod"),
@@ -323,9 +326,12 @@ async function loadAll() {
       api("/api/documentos"),
       api("/api/diagramas"),
       api("/api/proyectos"),
+      api("/api/devs"),
     ]);
     state.tareas = tareasRes.data;
     state.listas = listasRes.data;
+    state.roles = listasRes.roles || [];
+    state.devs = devsRes.data;
     state.pasosProd = pasosRes.data;
     state.incidencias = incidenciasRes.data;
     state.incidenciaEstados = incidenciasRes.estados || [];
@@ -403,6 +409,7 @@ function render() {
   else if (state.view === "kanban") renderKanban();
   else if (state.view === "planificacion") renderRoadmap();
   else if (state.view === "equipo") { renderEquipo(); renderProyectos(); }
+  else if (state.view === "devs") renderDevs();
   else if (state.view === "pasosprod") renderPasosProd();
   else if (state.view === "incidencias") renderIncidencias();
   else if (state.view === "documentacion") renderDocumentacion();
@@ -431,6 +438,7 @@ function badge(kind, value) {
 
 function renderTable() {
   const rows = getFiltered();
+  const devsMap = devsDeTareaMap();
   el("empty-state").style.display = rows.length ? "none" : "block";
   el("tabla-body").innerHTML = rows
     .map(
@@ -440,6 +448,7 @@ function renderTable() {
       <td class="cell-tarea">${t.Tarea || ""}</td>
       <td class="cell-sub">${t.Subtarea || ""}</td>
       <td>${t.Responsable || ""}</td>
+      <td>${devsCellHtml(t, devsMap)}</td>
       <td>${badge("estado", t.Estado)}</td>
       <td>${badge("prioridad", t.Prioridad)}</td>
       <td>
@@ -1291,7 +1300,7 @@ const LISTA_META = {
   Responsable: {
     domId: "Responsable", singular: "responsable",
     labelNew: "Nuevo responsable", labelEdit: "Editar responsable",
-    fieldLabel: "Nombre del responsable", placeholder: "ej: Nombre (Rol)",
+    fieldLabel: "Nombre del responsable", placeholder: "ej: Fabi",
   },
   "Tipo de incidencia": {
     domId: "tipo-incidencia", singular: "tipo de incidencia",
@@ -1315,7 +1324,8 @@ function countListaUsage(column, value) {
     return (
       state.tareas.filter((t) => t.Responsable === value).length +
       state.incidencias.filter((i) => i["Responsable (seguimiento)"] === value).length +
-      state.incidencias.filter((i) => i["Responsable (desarrollo)"] === value).length
+      state.incidencias.filter((i) => i["Responsable (desarrollo)"] === value).length +
+      state.devs.filter((r) => r.Dev === value).length
     );
   }
   if (column === "Producto") return state.incidencias.filter((i) => i.Producto === value).length;
@@ -1328,6 +1338,14 @@ function renderEquipo() {
   Object.keys(LISTA_META).forEach((column) => {
     const meta = LISTA_META[column];
     const items = (state.listas[column] || []).slice().sort((a, b) => a.localeCompare(b, "es"));
+    if (column === "Responsable") {
+      // Agrupados por rol, en el orden estándar del equipo.
+      const orden = (v) => {
+        const i = state.roles.indexOf(parseResponsable(v).rol);
+        return i === -1 ? 99 : i;
+      };
+      items.sort((a, b) => orden(a) - orden(b) || a.localeCompare(b, "es"));
+    }
     const list = el(`equipo-list-${meta.domId}`);
     if (!items.length) {
       list.innerHTML = `<li class="equipo-list-empty">Sin ${meta.singular}s todavía.</li>`;
@@ -1338,7 +1356,7 @@ function renderEquipo() {
         const count = countListaUsage(column, value);
         const safe = value.replace(/'/g, "\\'");
         return `<li class="equipo-item">
-          <span class="equipo-item-name">${value} <span class="equipo-item-count">${count}</span></span>
+          <span class="equipo-item-name">${column === "Responsable" ? responsableHtml(value) : value} <span class="equipo-item-count">${count}</span></span>
           <span class="equipo-item-actions">
             <button class="equipo-item-edit" title="Renombrar" onclick="editListaItem('${column}', '${safe}')">✎</button>
             <button class="equipo-item-del" title="Eliminar" onclick="deleteListaItem('${column}', '${safe}')">&times;</button>
@@ -1349,8 +1367,50 @@ function renderEquipo() {
   });
 }
 
+function responsableHtml(value) {
+  const { nombre, rol } = parseResponsable(value);
+  const valido = state.roles.includes(rol);
+  return `${escHtml(nombre)} <span class="rol-badge${valido ? ` rol-${slug(rol)}` : " rol-invalido"}" title="${valido ? "" : "Rol fuera de la lista estándar: edítalo para elegir uno"}">${escHtml(rol || "Sin rol")}</span>`;
+}
+
+function camposResponsable(valor = "") {
+  const { nombre, rol } = parseResponsable(valor);
+  return [
+    { name: "nombre", label: "Nombre", value: nombre, placeholder: "ej: Fabi" },
+    {
+      name: "rol",
+      label: "Rol",
+      type: "select",
+      options: state.roles,
+      value: state.roles.includes(rol) ? rol : state.roles[0],
+      hint: state.roles.includes(rol) || !valor ? "" : `El rol actual "${rol || "sin rol"}" no está en la lista estándar: elige uno.`,
+    },
+  ];
+}
+
+function armarResponsable(values) {
+  const nombre = (values.nombre || "").trim();
+  if (!nombre) throw new Error("Escribe el nombre.");
+  if (/[()]/.test(nombre)) throw new Error("El nombre no debe llevar paréntesis: el rol se elige aparte.");
+  return `${nombre} (${values.rol})`;
+}
+
 async function addListaItem(column) {
   const meta = LISTA_META[column];
+  if (column === "Responsable") {
+    const values = await openPlanFormModal({ title: meta.labelNew, submitLabel: "Agregar", fields: camposResponsable() });
+    if (!values) return;
+    try {
+      const value = armarResponsable(values);
+      await api(`/api/listas/${column}`, { method: "POST", body: JSON.stringify({ value }) });
+      showToast(`Se agregó "${value}" al equipo`);
+      await loadAll();
+      renderEquipo();
+    } catch (e) {
+      showToast(e.message, true);
+    }
+    return;
+  }
   const values = await openPlanFormModal({
     title: meta.labelNew,
     submitLabel: "Agregar",
@@ -1375,7 +1435,7 @@ async function editListaItem(column, oldValue) {
     onDelete: () => deleteListaItem(column, oldValue),
     deleteLabel: "Eliminar",
     fields: [
-      { name: "new_value", label: "Nombre", value: oldValue },
+      ...(column === "Responsable" ? camposResponsable(oldValue) : [{ name: "new_value", label: "Nombre", value: oldValue }]),
       {
         name: "cascade",
         label: "Actualizar también en los registros que ya usan este nombre",
@@ -1385,19 +1445,28 @@ async function editListaItem(column, oldValue) {
       },
     ],
   });
-  if (!values || !values.new_value) return;
-  if (values.new_value === oldValue) return;
+  if (!values) return;
+  if (column === "Responsable") {
+    try {
+      values.new_value = armarResponsable(values);
+    } catch (e) {
+      showToast(e.message, true);
+      return;
+    }
+  }
+  if (!values.new_value || values.new_value === oldValue) return;
   try {
     const res = await api(`/api/listas/${column}`, {
       method: "PUT",
       body: JSON.stringify({ old_value: oldValue, new_value: values.new_value, cascade: values.cascade }),
     });
     let msg = "Actualizado";
-    if (values.cascade && (res.updated_tasks || res.updated_incidencias || res.updated_documentos)) {
+    if (values.cascade && (res.updated_tasks || res.updated_incidencias || res.updated_documentos || res.updated_devs)) {
       const parts = [];
       if (res.updated_tasks) parts.push(`${res.updated_tasks} tarea${res.updated_tasks === 1 ? "" : "s"}`);
       if (res.updated_incidencias) parts.push(`${res.updated_incidencias} incidencia${res.updated_incidencias === 1 ? "" : "s"}`);
       if (res.updated_documentos) parts.push(`${res.updated_documentos} documento${res.updated_documentos === 1 ? "" : "s"}`);
+      if (res.updated_devs) parts.push(`${res.updated_devs} registro${res.updated_devs === 1 ? "" : "s"} de Devs`);
       msg = `Actualizado en ${parts.join(" y ")}`;
     }
     showToast(msg);
@@ -1425,6 +1494,340 @@ async function deleteListaItem(column, value) {
   } catch (e) {
     showToast(e.message, true);
   }
+}
+
+/* ---------- Devs: qué está viendo cada desarrollador ---------- */
+
+// Roles que cuentan como "dev" en la pestaña Devs (el resto aparece con "Todo el equipo").
+const ROLES_DEV = ["Back", "Front"];
+
+function parseResponsable(value) {
+  const m = String(value || "").match(/^\s*(.+?)\s*\(\s*([^()]+?)\s*\)\s*$/);
+  return m ? { nombre: m[1], rol: m[2] } : { nombre: String(value || "").trim(), rol: "" };
+}
+
+function tareaPorId(id) {
+  if (id === null || id === undefined || id === "") return null;
+  return state.tareas.find((t) => t.ID !== null && t.ID !== undefined && Number(t.ID) === Number(id)) || null;
+}
+
+function tareaEtiqueta(t) {
+  return [t.Tarea, t.Subtarea].filter(Boolean).join(" › ");
+}
+
+function devHace(fecha) {
+  const [y, m, d] = String(fecha || "").slice(0, 10).split("-").map(Number);
+  if (!y) return "";
+  const hoy = new Date();
+  hoy.setHours(0, 0, 0, 0);
+  const n = Math.round((hoy - new Date(y, m - 1, d)) / 864e5);
+  return n <= 0 ? "desde hoy" : n === 1 ? "desde ayer" : `hace ${n} días`;
+}
+
+function devTaskChip(r) {
+  if (r["ID Tarea"] === null || r["ID Tarea"] === undefined) return `<span class="dev-chip dev-chip-none">Sin tarea</span>`;
+  const t = tareaPorId(r["ID Tarea"]);
+  if (!t) return `<span class="dev-chip dev-chip-none" title="La tarea ya no existe en el panel">Tarea eliminada</span>`;
+  return `<button type="button" class="dev-chip dev-chip-task" data-ir-tarea="${Number(t.ID)}" title="${escHtml(`${t.Proyecto || ""} › ${tareaEtiqueta(t)}`)}">🔗 <span>${escHtml(tareaEtiqueta(t))}</span></button>`;
+}
+
+function devJiraChip(value) {
+  if (!value) return "";
+  const key = String(value).toUpperCase().match(/\b([A-Z][A-Z0-9]+-\d+)\b/);
+  if (!/^https?:\/\//i.test(value)) return `<span class="dev-chip dev-chip-jira">${escHtml(key ? key[1] : value)}</span>`;
+  return `<a class="dev-chip dev-chip-jira" href="${escHtml(value)}" target="_blank" rel="noopener" title="${escHtml(value)}">${escHtml(key ? key[1] : "Abrir link")} ↗</a>`;
+}
+
+function devAcciones(r) {
+  const fin = r.Estado === "Terminado";
+  return `<span class="dev-acts">
+    <button type="button" data-dev-edit="${r.row_id}">Editar</button>
+    <button type="button" data-dev-estado="${r.row_id}" data-estado="${fin ? "En curso" : "Terminado"}">${fin ? "Reabrir" : "Terminar"}</button>
+  </span>`;
+}
+
+function devsDelEquipo() {
+  const lista = state.listas.Responsable || [];
+  return state.devsUi.todos ? lista.slice() : lista.filter((v) => ROLES_DEV.includes(parseResponsable(v).rol));
+}
+
+function devsVisibles() {
+  const f = state.devsUi;
+  const q = f.texto.trim().toLowerCase();
+  return state.devs
+    .filter((r) => {
+      if (f.dev && r.Dev !== f.dev) return false;
+      if (!f.terminados && r.Estado === "Terminado") return false;
+      if (!q) return true;
+      const t = tareaPorId(r["ID Tarea"]);
+      const hay = [r["Qué está viendo"], r.Dev, r["Ticket Jira"], t ? `${t.Proyecto} ${tareaEtiqueta(t)}` : ""];
+      return hay.join(" ").toLowerCase().includes(q);
+    })
+    .sort((a, b) => (a.Estado === "Terminado") - (b.Estado === "Terminado") || String(b.Desde || "").localeCompare(String(a.Desde || "")));
+}
+
+function renderDevs() {
+  const f = state.devsUi;
+  const rows = devsVisibles();
+  const opciones = [...new Set([...devsDelEquipo(), ...state.devs.map((r) => r.Dev).filter(Boolean)])].sort((a, b) => a.localeCompare(b, "es"));
+  if (f.dev && !opciones.includes(f.dev)) opciones.unshift(f.dev);
+  el("devs-f-dev").innerHTML =
+    `<option value="">Todos los devs</option>` +
+    opciones.map((p) => `<option value="${escHtml(p)}" ${p === f.dev ? "selected" : ""}>${escHtml(p)}</option>`).join("");
+  el("devs-f-terminados").checked = f.terminados;
+  el("devs-f-todos").checked = f.todos;
+  document.querySelectorAll("#devs-modo button").forEach((b) => b.classList.toggle("active", b.dataset.modo === f.modo));
+
+  const cont = el("devs-body");
+  if (f.modo === "lista") {
+    cont.innerHTML = rows.length
+      ? `<table class="tareas-table devs-table"><thead><tr><th>Desde</th><th>Dev</th><th>Qué está viendo</th><th>Tarea</th><th>Ticket Jira</th><th>Estado</th><th></th></tr></thead><tbody>${rows
+          .map(
+            (r) => `<tr class="${r.Estado === "Terminado" ? "dev-row-fin" : ""}">
+          <td class="nowrap">${escHtml(r.Desde)}</td><td>${escHtml(r.Dev)}</td><td>${escHtml(r["Qué está viendo"])}</td>
+          <td>${devTaskChip(r)}</td><td>${devJiraChip(r["Ticket Jira"])}</td>
+          <td><span class="dev-estado ${r.Estado === "Terminado" ? "fin" : ""}">${escHtml(r.Estado)}</span></td><td>${devAcciones(r)}</td></tr>`
+          )
+          .join("")}</tbody></table>`
+      : `<p class="empty-state">No hay registros con estos filtros.</p>`;
+    return;
+  }
+
+  // Primero los devs con algo en curso, luego el resto; cada grupo por nombre.
+  const enCurso = (p) => rows.some((r) => r.Dev === p && r.Estado !== "Terminado");
+  const personas = f.dev
+    ? [f.dev]
+    : [...new Set([...devsDelEquipo(), ...rows.map((r) => r.Dev)])].sort((a, b) => enCurso(b) - enCurso(a) || a.localeCompare(b, "es"));
+  if (!personas.length) {
+    cont.innerHTML = `<p class="empty-state">No hay devs en tu lista de Responsables. Agrégalos en Equipo y Proyectos con rol Back o Front.</p>`;
+    return;
+  }
+  cont.innerHTML = `<div class="devs-board">${personas
+    .map((p) => {
+      const { nombre, rol } = parseResponsable(p);
+      const items = rows.filter((r) => r.Dev === p);
+      const activos = items.filter((r) => r.Estado !== "Terminado").length;
+      const cuerpo = items.length
+        ? items
+            .map(
+              (r) => `<div class="dev-item${r.Estado === "Terminado" ? " fin" : ""}">
+          <p class="dev-que">${escHtml(r["Qué está viendo"])}</p>
+          <div class="dev-chips">${devTaskChip(r)}${devJiraChip(r["Ticket Jira"])}</div>
+          <div class="dev-meta"><span>${r.Estado === "Terminado" ? `Terminado ${escHtml(r["Fecha término"] || "")}` : devHace(r.Desde)}</span>${devAcciones(r)}</div>
+        </div>`
+            )
+            .join("")
+        : `<div class="dev-vacio">Sin registro en curso.<br><button type="button" data-dev-add="${escHtml(p)}">+ Anotar qué está viendo</button></div>`;
+      return `<article class="dev-card${activos ? "" : " libre"}">
+        <div class="dev-card-head">
+          <div class="dev-avatar">${escHtml(nombre.slice(0, 2).toUpperCase())}</div>
+          <div><b>${escHtml(nombre)}</b><small>${escHtml(rol || "Sin rol")}</small></div>
+          <span class="dev-count">${activos ? `${activos} en curso` : "libre"}</span>
+        </div>
+        <div class="dev-items">${cuerpo}</div>
+      </article>`;
+    })
+    .join("")}</div>`;
+}
+
+function cambiarVista(view) {
+  const btn = document.querySelector(`.view-btn[data-view="${view}"]`);
+  if (btn) btn.click();
+}
+
+function irATarea(id) {
+  const t = tareaPorId(id);
+  if (!t) {
+    showToast("Esa tarea ya no existe en el panel", true);
+    return;
+  }
+  // Se limpian los filtros de la Tabla para que la tarea quede a la vista.
+  Object.assign(state.filters, { proyecto: "", estado: "", prioridad: "", responsable: "", search: "" });
+  ["f-proyecto", "f-estado", "f-prioridad", "f-responsable", "f-search"].forEach((i) => (el(i).value = ""));
+  cambiarVista("tabla");
+  const tr = document.querySelector(`#tabla-body tr[data-row-id="${t.row_id}"]`);
+  if (tr) {
+    tr.classList.add("row-highlight");
+    tr.scrollIntoView({ block: "center" });
+    setTimeout(() => tr.classList.remove("row-highlight"), 2500);
+  }
+  openEdit(t.row_id);
+}
+
+function irADev(persona) {
+  state.devsUi.dev = persona;
+  cambiarVista("devs");
+}
+
+function devsDeTareaMap() {
+  const map = {};
+  state.devs.forEach((r) => {
+    if (r.Estado === "Terminado" || r["ID Tarea"] === null || r["ID Tarea"] === undefined) return;
+    (map[r["ID Tarea"]] = map[r["ID Tarea"]] || new Set()).add(r.Dev);
+  });
+  return map;
+}
+
+function devsCellHtml(t, map) {
+  const set = t.ID !== null && t.ID !== undefined ? map[Number(t.ID)] : null;
+  if (!set) return "";
+  return `<div class="dev-chips">${[...set]
+    .map((d) => `<button type="button" class="dev-chip dev-chip-dev" data-ir-dev="${escHtml(d)}" title="Ver qué está viendo ${escHtml(d)}">${escHtml(parseResponsable(d).nombre)}</button>`)
+    .join("")}</div>`;
+}
+
+let devEditando = null;
+
+function openDevModal(registro = null, persona = "") {
+  devEditando = registro;
+  el("devs-modal-title").textContent = registro ? "Editar registro" : "Nuevo registro";
+  const personas = [...new Set([...devsDelEquipo(), ...(state.listas.Responsable || [])])];
+  const elegido = registro ? registro.Dev : persona || state.devsUi.dev || "";
+  if (elegido && !personas.includes(elegido)) personas.unshift(elegido);
+  const devs = devsDelEquipo();
+  const otros = personas.filter((p) => !devs.includes(p));
+  const opt = (p) => `<option value="${escHtml(p)}" ${p === elegido ? "selected" : ""}>${escHtml(p)}</option>`;
+  el("devs-i-dev").innerHTML =
+    `<option value="" disabled ${elegido ? "" : "selected"}>Elige un dev…</option>` +
+    devs.map(opt).join("") +
+    (otros.length ? `<optgroup label="Resto del equipo">${otros.map(opt).join("")}</optgroup>` : "");
+
+  // Tareas sin completar, agrupadas por proyecto; se suma la enlazada aunque esté completada.
+  const idActual = registro ? registro["ID Tarea"] : null;
+  const cerradas = ["Completado", "Cancelado"];
+  const grupos = {};
+  state.tareas
+    .filter((t) => t.ID !== null && t.ID !== undefined && (!cerradas.includes(t.Estado) || Number(t.ID) === Number(idActual)))
+    .forEach((t) => (grupos[t.Proyecto || "Sin proyecto"] = grupos[t.Proyecto || "Sin proyecto"] || []).push(t));
+  el("devs-i-tarea").innerHTML =
+    `<option value="">Sin tarea asociada</option>` +
+    Object.keys(grupos)
+      .sort((a, b) => a.localeCompare(b, "es"))
+      .map(
+        (p) =>
+          `<optgroup label="${escHtml(p)}">${grupos[p]
+            .map((t) => `<option value="${Number(t.ID)}" ${Number(t.ID) === Number(idActual) ? "selected" : ""}>${escHtml(tareaEtiqueta(t))}${t.Responsable ? ` · ${escHtml(t.Responsable)}` : ""}</option>`)
+            .join("")}</optgroup>`
+      )
+      .join("");
+
+  const hoy = new Date();
+  el("devs-i-desde").value = registro ? registro.Desde || "" : `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, "0")}-${String(hoy.getDate()).padStart(2, "0")}`;
+  el("devs-i-que").value = registro ? registro["Qué está viendo"] || "" : "";
+  el("devs-i-jira").value = registro ? registro["Ticket Jira"] || "" : "";
+  el("devs-modal-delete").style.display = registro ? "inline-block" : "none";
+  el("devs-modal-overlay").classList.add("active");
+  setTimeout(() => el(elegido ? "devs-i-que" : "devs-i-dev").focus(), 50);
+}
+
+function closeDevModal() {
+  el("devs-modal-overlay").classList.remove("active");
+}
+
+async function guardarDev(e) {
+  e.preventDefault();
+  const payload = {
+    Dev: el("devs-i-dev").value,
+    Desde: el("devs-i-desde").value,
+    "Qué está viendo": el("devs-i-que").value.trim(),
+    "ID Tarea": el("devs-i-tarea").value,
+    "Ticket Jira": el("devs-i-jira").value.trim(),
+  };
+  try {
+    if (devEditando) {
+      await api(`/api/devs/${devEditando.row_id}`, { method: "PUT", body: JSON.stringify(payload) });
+      showToast("Registro actualizado");
+    } else {
+      await api("/api/devs", { method: "POST", body: JSON.stringify(payload) });
+      showToast("Registro agregado");
+    }
+    closeDevModal();
+    await loadAll();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+async function cambiarEstadoDev(rowId, estado) {
+  try {
+    await api(`/api/devs/${rowId}`, { method: "PUT", body: JSON.stringify({ Estado: estado }) });
+    showToast(estado === "Terminado" ? "Terminado. Lo verás con “Mostrar terminados”." : "Registro reabierto");
+    await loadAll();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+async function eliminarDev() {
+  if (!devEditando) return;
+  const r = devEditando;
+  closeDevModal();
+  const ok = await openConfirmModal({
+    title: "Eliminar registro",
+    message: `¿Eliminar "${r["Qué está viendo"]}"? Si solo terminó, usa “Terminar” para conservar el historial.`,
+  });
+  if (!ok) return;
+  try {
+    await api(`/api/devs/${r.row_id}`, { method: "DELETE" });
+    showToast("Registro eliminado");
+    await loadAll();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+function wireDevs() {
+  el("btn-devs-new").addEventListener("click", () => openDevModal());
+  el("devs-form").addEventListener("submit", guardarDev);
+  el("devs-modal-delete").addEventListener("click", eliminarDev);
+  el("devs-f-dev").addEventListener("change", (e) => {
+    state.devsUi.dev = e.target.value;
+    renderDevs();
+  });
+  el("devs-f-texto").addEventListener("input", (e) => {
+    state.devsUi.texto = e.target.value;
+    renderDevs();
+  });
+  el("devs-f-terminados").addEventListener("change", (e) => {
+    state.devsUi.terminados = e.target.checked;
+    renderDevs();
+  });
+  el("devs-f-todos").addEventListener("change", (e) => {
+    state.devsUi.todos = e.target.checked;
+    renderDevs();
+  });
+  el("devs-modo").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-modo]");
+    if (!b) return;
+    state.devsUi.modo = b.dataset.modo;
+    renderDevs();
+  });
+  el("devs-body").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-dev-edit],[data-dev-estado],[data-dev-add]");
+    if (!b) return;
+    if (b.dataset.devEdit) openDevModal(state.devs.find((r) => r.row_id === Number(b.dataset.devEdit)));
+    else if (b.dataset.devEstado) cambiarEstadoDev(Number(b.dataset.devEstado), b.dataset.estado);
+    else if (b.dataset.devAdd) openDevModal(null, b.dataset.devAdd);
+  });
+  // Los chips de tarea (en Devs) y de dev (en Tabla) llevan de un panel al otro.
+  // Se escuchan en fase de captura para que el clic no abra además la fila.
+  document.addEventListener(
+    "click",
+    (e) => {
+      const t = e.target.closest("[data-ir-tarea]");
+      if (t) {
+        e.stopPropagation();
+        irATarea(Number(t.dataset.irTarea));
+        return;
+      }
+      const d = e.target.closest("[data-ir-dev]");
+      if (d) {
+        e.stopPropagation();
+        irADev(d.dataset.irDev);
+      }
+    },
+    true
+  );
 }
 
 /* ---------- Pasos a Prod ---------- */
@@ -2347,6 +2750,7 @@ function wireEvents() {
     renderRoadmap();
   });
   el("btn-pasos-new").addEventListener("click", addPasoProd);
+  wireDevs();
   el("btn-jira-probar").addEventListener("click", probarConexionJira);
   el("btn-jira-sync").addEventListener("click", openJiraSyncModal);
   el("jira-modal-confirmar").addEventListener("click", confirmarJiraSync);
@@ -2410,7 +2814,7 @@ function wireEvents() {
       state.view = btn.dataset.view;
       document.querySelectorAll(".view-panel").forEach((p) => p.classList.remove("active"));
       el(`view-${state.view}`).classList.add("active");
-      el("filters-bar").style.display = ["planificacion", "equipo", "pasosprod", "incidencias", "documentacion"].includes(state.view) ? "none" : "flex";
+      el("filters-bar").style.display = ["planificacion", "equipo", "devs", "pasosprod", "incidencias", "documentacion"].includes(state.view) ? "none" : "flex";
       render();
     });
   });
@@ -2435,6 +2839,7 @@ function wireEvents() {
       closeCellModal(null);
       closeViewModal();
       closeJiraSyncModal();
+      closeDevModal();
     }
   });
   el("view-modal-overlay").addEventListener("click", (e) => {
